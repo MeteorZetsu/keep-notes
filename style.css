@@ -1,6 +1,7 @@
 /* ================= Keep Notes Drawer ================= */
 
 #keep-notes-drawer {
+    --kn-bottom-offset: 76px;
     position: fixed;
     z-index: 3020;
     display: none;
@@ -19,33 +20,39 @@
     display: flex;
 }
 
-/* --- Display Modes --- */
+/* --- Display Modes (Desktop matches #right-nav-panel / #left-nav-panel) --- */
 
 #keep-notes-drawer.kn-mode-side-right {
-    top: var(--topBarBlockSize, 42px);
+    top: 0;
     right: 0;
-    width: min(400px, 95vw);
-    height: calc(100dvh - var(--topBarBlockSize, 42px));
+    width: calc((100svw - var(--sheldWidth, 50svw) - 2px) / 2);
+    max-width: 48vw;
+    height: 100svh;
+    height: 100dvh;
+    border-top: none;
     border-right: none;
     border-bottom: none;
-    border-radius: 12px 0 0 0;
+    border-radius: 0;
 }
 
 #keep-notes-drawer.kn-mode-side-left {
-    top: var(--topBarBlockSize, 42px);
+    top: 0;
     left: 0;
-    width: min(400px, 95vw);
-    height: calc(100dvh - var(--topBarBlockSize, 42px));
+    width: calc((100svw - var(--sheldWidth, 50svw) - 2px) / 2);
+    max-width: 48vw;
+    height: 100svh;
+    height: 100dvh;
+    border-top: none;
     border-left: none;
     border-bottom: none;
-    border-radius: 0 12px 0 0;
+    border-radius: 0;
 }
 
 #keep-notes-drawer.kn-mode-popup {
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    width: min(640px, 94vw);
+    width: min(920px, 92vw);
     height: min(78dvh, 720px);
     border-radius: 14px;
 }
@@ -53,20 +60,24 @@
 #keep-notes-drawer.kn-mode-bottom {
     left: 0;
     right: 0;
-    bottom: 0;
+    bottom: var(--kn-bottom-offset, 76px);
     width: 100%;
-    height: min(56dvh, 520px);
+    height: min(50dvh, 460px);
+    max-height: calc(100dvh - var(--topBarBlockSize, 42px) - var(--kn-bottom-offset, 76px) - 8px);
     border-left: none;
     border-right: none;
-    border-bottom: none;
     border-radius: 16px 16px 0 0;
 }
 
 @media (max-width: 768px) {
     #keep-notes-drawer.kn-mode-side-right,
     #keep-notes-drawer.kn-mode-side-left {
+        top: var(--topBarBlockSize, 42px);
         width: 100vw;
+        max-width: 100vw;
+        height: calc(100dvh - var(--topBarBlockSize, 42px));
         border-radius: 0;
+        border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
         border-left: none;
         border-right: none;
     }
@@ -77,7 +88,7 @@
     }
 
     #keep-notes-drawer.kn-mode-bottom {
-        height: 62dvh;
+        height: min(52dvh, 420px);
     }
 }
 
@@ -284,13 +295,28 @@
     padding: 2px 8px;
 }
 
-/* --- Entries Container --- */
+/* --- Entries Container & Pin Sections --- */
 
 .kn-entries-container {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     padding-right: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.kn-section-label {
+    font-size: 0.74em;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    opacity: 0.72;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 2px 0;
 }
 
 .kn-view-cards {
@@ -301,7 +327,7 @@
 
 #keep-notes-drawer.kn-mode-popup .kn-view-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
     align-content: start;
     gap: 10px;
 }
@@ -328,9 +354,20 @@
     background: var(--kn-tint);
 }
 
+.kn-item.kn-is-pinned {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
 .kn-item-card {
     display: flex;
     flex-direction: column;
+    gap: 6px;
+}
+
+.kn-card-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: 6px;
 }
 
@@ -339,6 +376,37 @@
     font-size: 0.95em;
     line-height: 1.3;
     word-break: break-word;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.kn-pin-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    opacity: 0.42;
+    cursor: pointer;
+    padding: 0;
+    transition: opacity 0.15s ease, transform 0.15s ease, background 0.15s ease;
+    transform: rotate(35deg);
+}
+
+.kn-pin-btn:hover {
+    opacity: 0.9;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.kn-pin-btn.kn-pinned {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor, #4f9cf9);
+    transform: rotate(0deg);
 }
 
 .kn-card-preview {
@@ -393,10 +461,18 @@
     padding: 7px 9px;
 }
 
+.kn-list-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1 1 120px;
+    min-width: 0;
+}
+
 .kn-item-list-title {
     font-weight: 600;
     font-size: 0.92em;
-    flex: 1 1 120px;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -405,13 +481,16 @@
 
 .kn-item-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 5px;
-    margin-top: 2px;
+    margin-top: auto;
+    padding-top: 2px;
 }
 
 .kn-item-list .kn-item-actions {
     margin-top: 0;
+    padding-top: 0;
 }
 
 .kn-act-btn {

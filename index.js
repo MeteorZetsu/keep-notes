@@ -42,9 +42,12 @@
         editingId: null,      // null = new entry
         draftLabels: [],
         draftColor: DEFAULT_COLOR,
+        draftPinned: false,
     };
 
     let drawerEl = null;
+    let bottomObserver = null;
+    let bottomListenersBound = false;
 
     /* ---------------- Helpers ---------------- */
 
@@ -62,6 +65,11 @@
 
         const s = store[EXT_KEY];
         if (!Array.isArray(s.entries)) s.entries = [];
+        for (const entry of s.entries) {
+            if (entry && typeof entry.pinned !== 'boolean') {
+                entry.pinned = false;
+            }
+        }
         if (s.viewMode !== 'cards' && s.viewMode !== 'list') s.viewMode = 'cards';
         if (!['side-left', 'side-right', 'popup', 'bottom'].includes(s.displayMode)) {
             s.displayMode = 'side-right';
@@ -204,6 +212,65 @@
         return window.matchMedia('(max-width: 768px)').matches;
     }
 
+    /* ---------------- Bottom Sheet Positioning ---------------- */
+
+    function updateBottomSheetOffset() {
+        if (!drawerEl || !ui.isOpen) return;
+        const { displayMode } = getSettings();
+        if (displayMode !== 'bottom') return;
+
+        const formEl =
+            document.getElementById('form_sheld') ||
+            document.getElementById('send_form');
+
+        let offset = 76; // fallback if form is temporarily unavailable
+        if (formEl) {
+            const rect = formEl.getBoundingClientRect();
+            const style = window.getComputedStyle(formEl);
+            if (style.display !== 'none' && style.visibility !== 'hidden' && rect.height > 0) {
+                const viewportBottom = window.innerHeight;
+                const measured = Math.round(viewportBottom - rect.top);
+                if (measured >= 0 && measured < viewportBottom * 0.85) {
+                    offset = measured;
+                }
+            }
+        }
+
+        drawerEl.style.setProperty('--kn-bottom-offset', `${offset}px`);
+    }
+
+    function ensureBottomSheetTracking() {
+        if (bottomListenersBound) return;
+        bottomListenersBound = true;
+
+        const onMeasure = () => {
+            if (ui.isOpen && getSettings().displayMode === 'bottom') {
+                requestAnimationFrame(updateBottomSheetOffset);
+            }
+        };
+
+        window.addEventListener('resize', onMeasure, { passive: true });
+        window.addEventListener('orientationchange', onMeasure, { passive: true });
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', onMeasure, { passive: true });
+            window.visualViewport.addEventListener('scroll', onMeasure, { passive: true });
+        }
+
+        document.addEventListener('input', (evt) => {
+            if (evt.target && evt.target.id === 'send_textarea') {
+                onMeasure();
+            }
+        }, { passive: true });
+
+        if (globalThis.ResizeObserver) {
+            bottomObserver = new ResizeObserver(onMeasure);
+            for (const id of ['form_sheld', 'send_form']) {
+                const el = document.getElementById(id);
+                if (el) bottomObserver.observe(el);
+            }
+        }
+    }
+
     /* ---------------- Dialogs ---------------- */
 
     async function confirmAction(htmlMessage, title = 'Keep Notes') {
@@ -256,9 +323,11 @@
 
     function openDrawer() {
         ensureDrawer();
+        ensureBottomSheetTracking();
         ui.isOpen = true;
         applyDisplayMode();
         drawerEl.classList.add('kn-open');
+        updateBottomSheetOffset();
         render();
     }
 
@@ -283,6 +352,9 @@
             'kn-mode-bottom',
         );
         drawerEl.classList.add(`kn-mode-${displayMode}`);
+        if (displayMode === 'bottom') {
+            updateBottomSheetOffset();
+        }
     }
 
     function pasteEntryToChat(entry) {
@@ -315,19 +387,37 @@
             closeDrawer();
             textarea.focus();
             textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-        } else if (!isMobileViewport()) {
-            // Avoid forcing the Android soft keyboard up while keeping drawer open
-            textarea.focus();
-            textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        } else {
+            if (!isMobileViewport()) {
+                textarea.focus();
+                textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+            }
+            // Reposition bottom sheet after chatbox grows
+            requestAnimationFrame(updateBottomSheetOffset);
         }
 
         notify('success', `Pasted "${entry.title || 'Untitled'}"`);
+    }
+
+    function togglePinEntry(entryId) {
+        const settings = getSettings();
+        const entry = settings.entries.find(e => e.id === entryId);
+        if (!entry) return;
+
+        entry.pinned = !entry.pinned;
+        entry.updatedAt = Date.now();
+        settings.unsyncedStats.edited += 1;
+
+        saveSettings();
+        render();
+        notify('info', entry.pinned ? 'Note pinned.' : 'Note unpinned.');
     }
 
     function startNewEntry() {
         ui.editingId = null;
         ui.draftLabels = ui.selectedLabel ? [ui.selectedLabel] : [];
         ui.draftColor = DEFAULT_COLOR;
+        ui.draftPinned = false;
         ui.activeScreen = 'editor';
         render();
     }
@@ -338,6 +428,7 @@
         ui.editingId = entry.id;
         ui.draftLabels = [...normalizeLabels(entry.labels)];
         ui.draftColor = sanitizeColor(entry.color) || '';
+        ui.draftPinned = Boolean(entry.pinned);
         ui.activeScreen = 'editor';
         render();
     }
@@ -355,7 +446,6 @@
         settings.entries.splice(idx, 1);
         settings.unsyncedStats.deleted += 1;
 
-        // Clear label filter if that label no longer exists
         if (ui.selectedLabel) {
             const stillExists = settings.entries.some(e =>
                 Array.isArray(e.labels) && e.labels.includes(ui.selectedLabel),
@@ -372,8 +462,8 @@
         const titleInput = drawerEl.querySelector('#kn-edit-title');
         const bodyInput = drawerEl.querySelector('#kn-edit-body');
         const labelInput = drawerEl.querySelector('#kn-edit-label-input');
+        const pinnedInput = drawerEl.querySelector('#kn-edit-pinned');
 
-        // Include any un-submitted text typed in the label input
         if (labelInput && labelInput.value.trim()) {
             addDraftLabel(labelInput.value);
             labelInput.value = '';
@@ -381,6 +471,7 @@
 
         const title = (titleInput?.value ?? '').trim();
         const body = bodyInput?.value ?? '';
+        const pinned = Boolean(pinnedInput?.checked);
 
         if (!title && !body.trim()) {
             notify('warning', 'Please enter a title or some text.');
@@ -399,6 +490,7 @@
                 existing.body = body;
                 existing.labels = labels;
                 existing.color = color;
+                existing.pinned = pinned;
                 existing.updatedAt = now;
                 settings.unsyncedStats.edited += 1;
             }
@@ -409,6 +501,7 @@
                 body,
                 labels,
                 color,
+                pinned,
                 createdAt: now,
                 updatedAt: now,
             });
@@ -477,6 +570,7 @@
             body,
             labels: normalizeLabels(raw.labels),
             color: sanitizeColor(raw.color),
+            pinned: Boolean(raw.pinned),
             createdAt,
             updatedAt,
         };
@@ -695,10 +789,72 @@
         }
     }
 
+    function buildEntryHtml(entry, viewMode) {
+        const color = sanitizeColor(entry.color);
+        const tint = hexToRgba(color, 0.16);
+        const styleAttr = color
+            ? `style="--kn-accent:${escapeHtml(color)};--kn-tint:${escapeHtml(tint || 'transparent')};"`
+            : '';
+        const titleHtml = escapeHtml(entry.title || 'Untitled');
+        const bodyHtml = escapeHtml(entry.body || '');
+        const isPinned = Boolean(entry.pinned);
+        const pinTitle = isPinned ? 'Unpin note' : 'Pin note';
+        const labelsHtml = Array.isArray(entry.labels) && entry.labels.length > 0
+            ? `<div class="kn-card-labels">${entry.labels.map(l => `<span class="kn-chip">${escapeHtml(l)}</span>`).join('')}</div>`
+            : '';
+
+        if (viewMode === 'list') {
+            return `
+                <div class="kn-item kn-item-list ${color ? 'kn-has-color' : ''} ${isPinned ? 'kn-is-pinned' : ''}" data-id="${escapeHtml(entry.id)}" ${styleAttr}>
+                    <div class="kn-list-top">
+                        <button type="button" class="kn-pin-btn ${isPinned ? 'kn-pinned' : ''}" data-action="pin" title="${pinTitle}" aria-label="${pinTitle}">
+                            <i class="fa-solid fa-thumbtack"></i>
+                        </button>
+                        <div class="kn-item-list-title" title="${titleHtml}">${titleHtml}</div>
+                    </div>
+                    <div class="kn-item-actions">
+                        <button type="button" class="menu_button kn-act-btn kn-act-paste" data-action="paste" title="Paste to chatbox">
+                            <i class="fa-solid fa-paste"></i><span>Paste</span>
+                        </button>
+                        <button type="button" class="menu_button kn-act-btn" data-action="edit" title="Edit">
+                            <i class="fa-solid fa-pen"></i><span>Edit</span>
+                        </button>
+                        <button type="button" class="menu_button kn-act-btn kn-act-delete" data-action="delete" title="Delete">
+                            <i class="fa-solid fa-trash"></i><span>Delete</span>
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        return `
+            <div class="kn-item kn-item-card ${color ? 'kn-has-color' : ''} ${isPinned ? 'kn-is-pinned' : ''}" data-id="${escapeHtml(entry.id)}" ${styleAttr}>
+                <div class="kn-card-header">
+                    <div class="kn-card-title">${titleHtml}</div>
+                    <button type="button" class="kn-pin-btn ${isPinned ? 'kn-pinned' : ''}" data-action="pin" title="${pinTitle}" aria-label="${pinTitle}">
+                        <i class="fa-solid fa-thumbtack"></i>
+                    </button>
+                </div>
+                ${bodyHtml ? `<div class="kn-card-preview">${bodyHtml}</div>` : ''}
+                ${labelsHtml}
+                <div class="kn-item-actions">
+                    <button type="button" class="menu_button kn-act-btn kn-act-paste" data-action="paste" title="Paste to chatbox">
+                        <i class="fa-solid fa-paste"></i><span>Paste</span>
+                    </button>
+                    <button type="button" class="menu_button kn-act-btn" data-action="edit" title="Edit">
+                        <i class="fa-solid fa-pen"></i><span>Edit</span>
+                    </button>
+                    <button type="button" class="menu_button kn-act-btn kn-act-delete" data-action="delete" title="Delete">
+                        <i class="fa-solid fa-trash"></i><span>Delete</span>
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
     function renderListScreen(container) {
         const settings = getSettings();
         const allLabels = getAllLabels(settings.entries);
-        const filtered = getFilteredEntries(settings);
 
         container.innerHTML = `
             <div class="kn-toolbar">
@@ -721,7 +877,7 @@
                 </div>
                 <div class="kn-labels-bar ${ui.showLabels ? '' : 'kn-hidden'}" id="kn-labels-bar"></div>
             </div>
-            <div class="kn-entries-container ${settings.viewMode === 'cards' ? 'kn-view-cards' : 'kn-view-list'}" id="kn-entries-container"></div>
+            <div class="kn-entries-container" id="kn-entries-container"></div>
         `;
 
         const labelsBar = container.querySelector('#kn-labels-bar');
@@ -772,59 +928,29 @@
                 return;
             }
 
-            entriesContainer.innerHTML = list.map(entry => {
-                const color = sanitizeColor(entry.color);
-                const tint = hexToRgba(color, 0.16);
-                const styleAttr = color
-                    ? `style="--kn-accent:${escapeHtml(color)};--kn-tint:${escapeHtml(tint || 'transparent')};"`
-                    : '';
-                const titleHtml = escapeHtml(entry.title || 'Untitled');
-                const bodyHtml = escapeHtml(entry.body || '');
-                const labelsHtml = Array.isArray(entry.labels) && entry.labels.length > 0
-                    ? `<div class="kn-card-labels">${entry.labels.map(l => `<span class="kn-chip">${escapeHtml(l)}</span>`).join('')}</div>`
-                    : '';
+            const viewClass = settings.viewMode === 'cards' ? 'kn-view-cards' : 'kn-view-list';
+            const pinned = list.filter(e => Boolean(e.pinned));
+            const others = list.filter(e => !e.pinned);
 
-                if (settings.viewMode === 'list') {
-                    return `
-                        <div class="kn-item kn-item-list ${color ? 'kn-has-color' : ''}" data-id="${escapeHtml(entry.id)}" ${styleAttr}>
-                            <div class="kn-item-list-title" title="${titleHtml}">${titleHtml}</div>
-                            <div class="kn-item-actions">
-                                <button type="button" class="menu_button kn-act-btn kn-act-paste" data-action="paste" title="Paste to chatbox">
-                                    <i class="fa-solid fa-paste"></i><span>Paste</span>
-                                </button>
-                                <button type="button" class="menu_button kn-act-btn" data-action="edit" title="Edit">
-                                    <i class="fa-solid fa-pen"></i><span>Edit</span>
-                                </button>
-                                <button type="button" class="menu_button kn-act-btn kn-act-delete" data-action="delete" title="Delete">
-                                    <i class="fa-solid fa-trash"></i><span>Delete</span>
-                                </button>
-                            </div>
-                        </div>
-                    `;
+            const parts = [];
+            if (pinned.length > 0) {
+                parts.push(`<div class="kn-section-label"><i class="fa-solid fa-thumbtack"></i> Pinned</div>`);
+                parts.push(`<div class="${viewClass}">${pinned.map(e => buildEntryHtml(e, settings.viewMode)).join('')}</div>`);
+            }
+            if (others.length > 0) {
+                if (pinned.length > 0) {
+                    parts.push(`<div class="kn-section-label">Others</div>`);
                 }
+                parts.push(`<div class="${viewClass}">${others.map(e => buildEntryHtml(e, settings.viewMode)).join('')}</div>`);
+            }
 
-                return `
-                    <div class="kn-item kn-item-card ${color ? 'kn-has-color' : ''}" data-id="${escapeHtml(entry.id)}" ${styleAttr}>
-                        <div class="kn-card-title">${titleHtml}</div>
-                        ${bodyHtml ? `<div class="kn-card-preview">${bodyHtml}</div>` : ''}
-                        ${labelsHtml}
-                        <div class="kn-item-actions">
-                            <button type="button" class="menu_button kn-act-btn kn-act-paste" data-action="paste" title="Paste to chatbox">
-                                <i class="fa-solid fa-paste"></i><span>Paste</span>
-                            </button>
-                            <button type="button" class="menu_button kn-act-btn" data-action="edit" title="Edit">
-                                <i class="fa-solid fa-pen"></i><span>Edit</span>
-                            </button>
-                            <button type="button" class="menu_button kn-act-btn kn-act-delete" data-action="delete" title="Delete">
-                                <i class="fa-solid fa-trash"></i><span>Delete</span>
-                            </button>
-                        </div>
-                    </div>
-                `;
-            }).join('');
+            entriesContainer.innerHTML = parts.join('');
 
             entriesContainer.querySelectorAll('.kn-item').forEach(card => {
                 const id = card.getAttribute('data-id');
+                card.querySelector('[data-action="pin"]').addEventListener('click', () => {
+                    togglePinEntry(id);
+                });
                 card.querySelector('[data-action="paste"]').addEventListener('click', () => {
                     const entry = getSettings().entries.find(e => e.id === id);
                     if (entry) pasteEntryToChat(entry);
@@ -839,7 +965,7 @@
         };
 
         populateLabels();
-        populateEntries(filtered);
+        populateEntries();
 
         container.querySelector('#kn-toggle-labels').addEventListener('click', () => {
             ui.showLabels = !ui.showLabels;
@@ -882,6 +1008,11 @@
                     <label for="kn-edit-title">Title</label>
                     <input type="text" id="kn-edit-title" class="text_pole" placeholder="e.g. Scene transition..." value="${escapeHtml(existing?.title ?? '')}">
                 </div>
+
+                <label class="kn-checkbox-row" for="kn-edit-pinned">
+                    <input type="checkbox" id="kn-edit-pinned" ${ui.draftPinned ? 'checked' : ''}>
+                    <span><i class="fa-solid fa-thumbtack"></i> Pin this note to the top</span>
+                </label>
 
                 <div class="kn-field kn-field-grow">
                     <label for="kn-edit-body">Text</label>
@@ -1151,7 +1282,6 @@
 
         btn.addEventListener('click', () => {
             toggleDrawer();
-            // Let ST's Popper menu hide cleanly if open
             const menuBtn = document.getElementById('extensionsMenuButton');
             if (menuBtn && menu.style.display !== 'none') {
                 menu.style.display = 'none';
@@ -1160,14 +1290,12 @@
 
         menu.appendChild(btn);
 
-        // Ensure the Magic Wand button itself is visible
         const wandBtn = document.getElementById('extensionsMenuButton');
         if (wandBtn) wandBtn.style.display = '';
         return true;
     }
 
     function init() {
-        // Initialize settings immediately so defaults exist
         getSettings();
 
         if (!mountMenuButton()) {
